@@ -11,8 +11,8 @@ android {
         applicationId = "com.palantir.client"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.14"
+        versionCode = 17
+        versionName = "1.16"
     }
 
     buildTypes {
@@ -36,7 +36,7 @@ android {
 }
 
 base {
-    archivesName.set("Palantir-1.14")
+    archivesName.set("Palantir-1.16")
 }
 
 dependencies {

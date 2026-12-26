@@ -41,9 +41,10 @@ class PalantirConnectionManager(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder()
-        .pingInterval(2, TimeUnit.SECONDS)
+        .pingInterval(8, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .connectTimeout(2, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val _state = MutableStateFlow(PalantirUiState())
@@ -69,7 +70,7 @@ class PalantirConnectionManager(context: Context) {
                         )
                     }
                 }
-                delay(RECONNECT_MS)
+                delay(if (connected) 400 else RECONNECT_MS)
             }
         }
     }
@@ -410,10 +411,10 @@ class PalantirConnectionManager(context: Context) {
         private const val DISCOVER_MAGIC = "DISCOVER_DESK_MONITOR"
         private const val PROBE_MS = 2_000L
         private const val DISCOVER_MS = 2_000L
-        private const val RECONNECT_MS = 2_000L
-        private const val USB_PROBE_ATTEMPTS = 4
-        private const val USB_RETRY_MS = 4_000L
-        private const val STALE_MS = 2_500L
+        private const val RECONNECT_MS = 1_200L
+        private const val USB_PROBE_ATTEMPTS = 3
+        private const val USB_RETRY_MS = 12_000L
+        private const val STALE_MS = 8_000L
 
         private val KEY_MODE = stringPreferencesKey("connection_mode")
         private val KEY_LAST_IP = stringPreferencesKey("last_ip")
