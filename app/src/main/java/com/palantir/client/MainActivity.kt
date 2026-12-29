@@ -8,7 +8,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
@@ -18,7 +17,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -54,15 +52,31 @@ class MainActivity : ComponentActivity() {
                 val artwork by viewModel.artwork.collectAsStateWithLifecycle()
                 val unreadTelegram by viewModel.unreadTelegram.collectAsStateWithLifecycle()
                 val telegramNotifications by viewModel.telegramNotifications.collectAsStateWithLifecycle()
-                val asleep by ScreenPower.asleep.collectAsStateWithLifecycle()
+                val holding by ScreenPower.holding.collectAsStateWithLifecycle()
+                val brightnessSource by viewModel.brightnessSource.collectAsStateWithLifecycle()
                 var showPermissions by remember { mutableStateOf(false) }
                 val permissionItems = remember(permissionTick, showPermissions) {
                     PermissionCatalog.items(this) { requested ->
                         runtimePermissionLauncher.launch(requested)
                     }
                 }
-                LaunchedEffect(asleep) {
-                    applyScreenPolicy(keepAwake = true)
+                LaunchedEffect(holding) {
+                    applyScreenPolicy(keepAwake = holding)
+                }
+                LaunchedEffect(state.link, state.brightness, state.pcSleep, brightnessSource) {
+                    if (::lightBrightness.isInitialized) {
+                        val useMonitor = !state.pcSleep &&
+                            brightnessSource == BrightnessSource.MONITOR &&
+                            state.link == LinkState.ONLINE &&
+                            state.brightness > 0
+                        if (state.pcSleep) {
+                            lightBrightness.pauseForSleep()
+                        } else if (useMonitor) {
+                            lightBrightness.applyPcPercent(state.brightness)
+                        } else {
+                            lightBrightness.applyPcPercent(-1)
+                        }
+                    }
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (showPermissions) {
@@ -77,6 +91,8 @@ class MainActivity : ComponentActivity() {
                             artwork = artwork,
                             unreadTelegram = unreadTelegram,
                             onModeChange = viewModel::setMode,
+                            brightnessSource = brightnessSource,
+                            onBrightnessSourceChange = viewModel::setBrightnessSource,
                             onTogglePlayback = viewModel::togglePlayback,
                             onNext = viewModel::nextTrack,
                             onPrevious = viewModel::previousTrack,
@@ -86,13 +102,6 @@ class MainActivity : ComponentActivity() {
                             onTelegramOpened = { viewModel.markTelegramRead(telegramNotifications) },
                             onTelegramCleared = { viewModel.clearTelegram() },
                             onTelegramSync = viewModel::syncTelegramUnread,
-                        )
-                    }
-                    if (asleep) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black),
                         )
                     }
                 }
@@ -105,28 +114,40 @@ class MainActivity : ComponentActivity() {
         permissionTick++
         ScreenPower.onActivityVisible(true)
         getSystemService(android.app.NotificationManager::class.java).cancel(8766)
-        unlockOverLockScreen()
-        applyScreenPolicy(true)
-        if (::lightBrightness.isInitialized) lightBrightness.start()
+        val holding = ScreenPower.isHolding() || PalantirRuntime.connection(this).hasFreshData()
+        if (holding) {
+            unlockOverLockScreen()
+            applyScreenPolicy(true)
+        } else {
+            applyScreenPolicy(false)
+        }
+        val sleeping = PalantirRuntime.connection(this).state.value.pcSleep
+        if (!sleeping && ::lightBrightness.isInitialized) lightBrightness.start()
     }
 
     override fun onPause() {
-        if (::lightBrightness.isInitialized) lightBrightness.stop()
-        ScreenPower.onActivityVisible(false)
-        val online = PalantirRuntime.connection(this).state.value.link == LinkState.ONLINE
-        if (!online) {
-            ScreenPower.sleep(this)
+        if (::lightBrightness.isInitialized) {
+            if (PalantirRuntime.connection(this).state.value.pcSleep) {
+                lightBrightness.pauseForSleep()
+            } else {
+                lightBrightness.stop()
+            }
         }
+        ScreenPower.onActivityVisible(false)
         super.onPause()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        setShowWhenLocked(true)
-        setTurnScreenOn(true)
-        unlockOverLockScreen()
-        applyScreenPolicy(true)
+        if (ScreenPower.isHolding() || PalantirRuntime.connection(this).hasFreshData()) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+            unlockOverLockScreen()
+            applyScreenPolicy(true)
+        } else {
+            applyScreenPolicy(false)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -140,10 +161,8 @@ class MainActivity : ComponentActivity() {
             setTurnScreenOn(true)
             setShowWhenLocked(true)
             unlockOverLockScreen()
-            if (!::lightBrightness.isInitialized || !lightBrightness.available) {
-                window.attributes = window.attributes.apply {
-                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                }
+            if (::lightBrightness.isInitialized) {
+                lightBrightness.start()
             }
         } else {
             window.clearFlags(
@@ -153,7 +172,7 @@ class MainActivity : ComponentActivity() {
             )
             setTurnScreenOn(false)
             window.attributes = window.attributes.apply {
-                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                screenBrightness = 0.02f
             }
         }
     }

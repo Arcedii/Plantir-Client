@@ -84,13 +84,14 @@ class PalantirConnectionManager(context: Context) {
     }
 
     fun setMode(mode: ConnectionMode) {
-        if (_state.value.mode == mode) return
-        _state.update { it.copy(mode = mode, statusText = "Переключение...") }
-        scope.launch {
-            appContext.palantirStore.edit { prefs ->
-                prefs[KEY_MODE] = mode.name
-            }
+        _state.update {
+            it.copy(
+                preferredMode = mode,
+                activeTransport = mode,
+                statusText = "Переключение...",
+            )
         }
+        persistMode(mode)
         sessionMode = null
         socket?.close(1000, "mode")
     }
@@ -99,12 +100,28 @@ class PalantirConnectionManager(context: Context) {
         socket?.send("""{"type":"media","action":"$action"}""")
     }
 
+    fun lastDataAt(): Long = lastMessageAt
+
+    fun hasFreshData(maxAgeMs: Long = DATA_TIMEOUT_MS): Boolean {
+        if (_state.value.pcSleep) return false
+        val at = lastMessageAt
+        return at > 0L && System.currentTimeMillis() - at <= maxAgeMs
+    }
+
+    private fun persistMode(mode: ConnectionMode) {
+        scope.launch {
+            appContext.palantirStore.edit { prefs ->
+                prefs[KEY_MODE] = mode.name
+            }
+        }
+    }
+
     private suspend fun restorePrefs() {
         val prefs = appContext.palantirStore.data.first()
         val mode = runCatching {
             ConnectionMode.valueOf(prefs[KEY_MODE] ?: ConnectionMode.USB.name)
         }.getOrDefault(ConnectionMode.USB)
-        _state.update { it.copy(mode = mode) }
+        _state.update { it.copy(preferredMode = mode, activeTransport = mode) }
     }
 
     private suspend fun connectOnce(): Boolean {
@@ -112,12 +129,14 @@ class PalantirConnectionManager(context: Context) {
             it.copy(link = LinkState.CONNECTING, statusText = "Подключение...")
         }
 
+        val requested = _state.value.preferredMode
         val target = resolveTarget()
+        if (_state.value.preferredMode != requested) return false
         if (target == null) {
             _state.update {
                 it.copy(
                     link = LinkState.DISCONNECTED,
-                    statusText = if (it.mode == ConnectionMode.USB) {
+                    statusText = if (requested == ConnectionMode.USB) {
                         "Нет USB-туннеля и ПК не найден по Wi-Fi"
                     } else {
                         "ПК не найден по Wi-Fi"
@@ -126,23 +145,28 @@ class PalantirConnectionManager(context: Context) {
             }
             return false
         }
-        _state.update { it.copy(endpoint = "${target.ip}:${target.port}") }
+        _state.update {
+            it.copy(
+                endpoint = "${target.ip}:${target.port}",
+                activeTransport = target.mode,
+            )
+        }
 
         val opened = openSocket(target)
         if (!opened) return false
 
-        sessionMode = _state.value.mode
+        sessionMode = _state.value.preferredMode
         var lastUsbRetryAt = System.currentTimeMillis()
 
         // Держим сессию, пока сокет жив и пользователь не сменил режим.
         while (started.get() && socket != null && _state.value.link == LinkState.ONLINE) {
             delay(250)
-            if (_state.value.mode != sessionMode) break
-            if (System.currentTimeMillis() - lastMessageAt > STALE_MS) break
+            if (_state.value.preferredMode != sessionMode) break
+            if (System.currentTimeMillis() - lastMessageAt > DATA_TIMEOUT_MS) break
 
             // Если сидим на Wi-Fi как запасном канале, пробуем вернуться на USB.
             if (
-                _state.value.mode == ConnectionMode.USB &&
+                _state.value.preferredMode == ConnectionMode.USB &&
                 target.mode == ConnectionMode.WIFI &&
                 System.currentTimeMillis() - lastUsbRetryAt > USB_RETRY_MS
             ) {
@@ -154,13 +178,13 @@ class PalantirConnectionManager(context: Context) {
         socket?.close(1000, "reconnect")
         socket = null
         _state.update {
-            it.copy(link = LinkState.DISCONNECTED, statusText = "Нет связи")
+            it.copy(link = LinkState.DISCONNECTED, pcSleep = false, statusText = "Нет связи")
         }
         return true
     }
 
     private suspend fun resolveTarget(): Target? {
-        val preferred = _state.value.mode
+        val preferred = _state.value.preferredMode
         val order = if (preferred == ConnectionMode.USB) {
             listOf(ConnectionMode.USB, ConnectionMode.WIFI)
         } else {
@@ -175,7 +199,12 @@ class PalantirConnectionManager(context: Context) {
     }
 
     private suspend fun resolveUsb(): Target? {
-        _state.update { it.copy(statusText = "USB: проверка туннеля...") }
+        _state.update {
+            it.copy(
+                activeTransport = ConnectionMode.USB,
+                statusText = "USB: проверка туннеля...",
+            )
+        }
         repeat(USB_PROBE_ATTEMPTS) { attempt ->
             if (probeUsb()) {
                 return Target("127.0.0.1", WS_PORT, ConnectionMode.USB)
@@ -200,7 +229,12 @@ class PalantirConnectionManager(context: Context) {
     }
 
     private suspend fun resolveWifi(): Target? {
-        _state.update { it.copy(statusText = "Wi-Fi: поиск ПК...") }
+        _state.update {
+            it.copy(
+                activeTransport = ConnectionMode.WIFI,
+                statusText = "Wi-Fi: поиск ПК...",
+            )
+        }
         val prefs = appContext.palantirStore.data.first()
         val lastIp = prefs[KEY_LAST_IP].orEmpty()
         val lastPort = prefs[KEY_LAST_PORT] ?: WS_PORT
@@ -253,7 +287,11 @@ class PalantirConnectionManager(context: Context) {
                             lastMessageAt = System.currentTimeMillis()
                             _state.update {
                                 val channel = if (target.mode == ConnectionMode.USB) "USB" else "Wi-Fi"
-                                it.copy(link = LinkState.ONLINE, statusText = "ONLINE · $channel")
+                                it.copy(
+                                    link = LinkState.ONLINE,
+                                    activeTransport = target.mode,
+                                    statusText = "ONLINE · $channel",
+                                )
                             }
                             if (cont.isActive) cont.resume(true)
                         }
@@ -270,14 +308,22 @@ class PalantirConnectionManager(context: Context) {
                         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                             if (socket === webSocket) socket = null
                             _state.update {
-                                it.copy(link = LinkState.DISCONNECTED, statusText = "Нет связи")
+                                it.copy(
+                                    link = LinkState.DISCONNECTED,
+                                    pcSleep = false,
+                                    statusText = "Нет связи",
+                                )
                             }
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                             if (socket === webSocket) socket = null
                             _state.update {
-                                it.copy(link = LinkState.DISCONNECTED, statusText = "Нет связи")
+                                it.copy(
+                                    link = LinkState.DISCONNECTED,
+                                    pcSleep = false,
+                                    statusText = "Нет связи",
+                                )
                             }
                             if (cont.isActive) cont.resume(false)
                         }
@@ -326,6 +372,11 @@ class PalantirConnectionManager(context: Context) {
             _state.update {
                 it.copy(
                     link = LinkState.ONLINE,
+                    activeTransport = if (it.endpoint.startsWith("127.0.0.1")) {
+                        ConnectionMode.USB
+                    } else {
+                        ConnectionMode.WIFI
+                    },
                     statusText = if (it.endpoint.startsWith("127.0.0.1")) "ONLINE · USB" else "ONLINE · Wi-Fi",
                     hostname = json.optString("hostname"),
                     deviceId = json.optString("device_id"),
@@ -333,6 +384,12 @@ class PalantirConnectionManager(context: Context) {
                     ram = json.optInt("ram"),
                     netUpKb = json.optInt("net_up_kb"),
                     netDownKb = json.optInt("net_down_kb"),
+                    brightness = if (json.has("brightness") && !json.isNull("brightness")) {
+                        json.optInt("brightness", -1)
+                    } else {
+                        -1
+                    },
+                    pcSleep = json.optBoolean("pc_sleep", false),
                     media = media,
                     notifications = notes,
                 )
@@ -414,7 +471,7 @@ class PalantirConnectionManager(context: Context) {
         private const val RECONNECT_MS = 1_200L
         private const val USB_PROBE_ATTEMPTS = 3
         private const val USB_RETRY_MS = 12_000L
-        private const val STALE_MS = 8_000L
+        const val DATA_TIMEOUT_MS = 5_000L
 
         private val KEY_MODE = stringPreferencesKey("connection_mode")
         private val KEY_LAST_IP = stringPreferencesKey("last_ip")

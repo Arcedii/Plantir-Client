@@ -16,10 +16,13 @@ class PalantirViewModel(application: Application) : AndroidViewModel(application
     private val weather = PalantirRuntime.weather(application)
     private val artworkLoader = ArtworkLoader()
     private val telegramInbox = TelegramInbox(application)
+    private val brightnessStore = BrightnessStore(application)
 
     val state = connection.state
     val weatherState = weather.state
     val artwork: StateFlow<Bitmap?> = artworkLoader.bitmap
+    private val _brightnessSource = MutableStateFlow(BrightnessSource.MONITOR)
+    val brightnessSource: StateFlow<BrightnessSource> = _brightnessSource.asStateFlow()
 
     private val seenTelegramIds = linkedSetOf<String>()
     private val _unreadTelegram = MutableStateFlow(0)
@@ -30,6 +33,9 @@ class PalantirViewModel(application: Application) : AndroidViewModel(application
     init {
         PalantirService.start(application)
         weather.start()
+        viewModelScope.launch {
+            _brightnessSource.value = brightnessStore.restore()
+        }
         viewModelScope.launch {
             telegramInbox.restore()
             publishTelegram(connection.state.value.notifications)
@@ -61,6 +67,12 @@ class PalantirViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setMode(mode: ConnectionMode) = connection.setMode(mode)
+
+    fun setBrightnessSource(source: BrightnessSource) {
+        if (_brightnessSource.value == source) return
+        _brightnessSource.value = source
+        viewModelScope.launch { brightnessStore.save(source) }
+    }
 
     fun togglePlayback() = connection.sendMedia("toggle")
 

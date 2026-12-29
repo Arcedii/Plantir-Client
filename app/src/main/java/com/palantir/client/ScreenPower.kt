@@ -4,8 +4,6 @@ import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -16,8 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object ScreenPower {
-    private val _asleep = MutableStateFlow(false)
-    val asleep: StateFlow<Boolean> = _asleep.asStateFlow()
+    private val _holding = MutableStateFlow(false)
+    val holding: StateFlow<Boolean> = _holding.asStateFlow()
 
     @Volatile
     private var activityVisible = false
@@ -26,52 +24,33 @@ object ScreenPower {
 
     fun onActivityVisible(visible: Boolean) {
         activityVisible = visible
-        if (visible) {
-            releaseWakeLock()
-            _asleep.value = false
-        }
     }
 
     fun isActivityVisible(): Boolean = activityVisible
 
+    fun isHolding(): Boolean = _holding.value
+
     fun needsWake(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val kg = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        if (!pm.isInteractive || _asleep.value) return true
+        if (!pm.isInteractive) return true
         return kg.isKeyguardLocked && !activityVisible
     }
 
-    fun wake(context: Context) {
-        _asleep.value = false
+    fun hold(context: Context) {
         val app = context.applicationContext
-        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
-        releaseWakeLock()
-        @Suppress("DEPRECATION")
-        wakeLock = pm.newWakeLock(
-            PowerManager.SCREEN_DIM_WAKE_LOCK or
-                PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "palantir:wake",
-        ).also { it.acquire(2_000) }
-
-        val launch = launchIntent(app)
-        fireFullScreenWake(app, launch)
-        try {
-            app.startActivity(launch)
-        } catch (_: Exception) {
+        val alreadyHolding = _holding.value
+        _holding.value = true
+        acquireHoldLock(app)
+        if (!alreadyHolding || needsWake(app)) {
+            wakeScreen(app)
         }
     }
 
-    fun sleep(context: Context) {
-        if (activityVisible) return
-        _asleep.value = true
-        val app = context.applicationContext
+    fun release(context: Context) {
+        _holding.value = false
         releaseWakeLock()
-        val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val admin = ComponentName(app, PalantirAdminReceiver::class.java)
-        if (dpm.isAdminActive(admin)) {
-            dpm.lockNow()
-        }
-        cancelWakeNotification(app)
+        cancelWakeNotification(context.applicationContext)
     }
 
     fun launchIntent(context: Context): Intent {
@@ -83,6 +62,30 @@ object ScreenPower {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP,
             )
             putExtra(MainActivity.EXTRA_WAKE, true)
+        }
+    }
+
+    private fun wakeScreen(app: Context) {
+        val launch = launchIntent(app)
+        fireFullScreenWake(app, launch)
+        try {
+            app.startActivity(launch)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun acquireHoldLock(app: Context) {
+        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (wakeLock?.isHeld == true) return
+        @Suppress("DEPRECATION")
+        wakeLock = pm.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                PowerManager.ON_AFTER_RELEASE,
+            "palantir:hold",
+        ).also {
+            it.setReferenceCounted(false)
+            it.acquire()
         }
     }
 

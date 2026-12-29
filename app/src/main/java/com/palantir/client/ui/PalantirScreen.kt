@@ -30,8 +30,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -84,6 +86,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.palantir.client.BrightnessSource
 import com.palantir.client.ConnectionMode
 import com.palantir.client.LinkState
 import com.palantir.client.PalantirUiState
@@ -120,6 +123,8 @@ fun PalantirScreen(
     artwork: android.graphics.Bitmap?,
     unreadTelegram: Int,
     onModeChange: (ConnectionMode) -> Unit,
+    brightnessSource: BrightnessSource,
+    onBrightnessSourceChange: (BrightnessSource) -> Unit,
     onTogglePlayback: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -161,13 +166,16 @@ fun PalantirScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(PalantirBg)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .safeDrawingPadding()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Header(
                 state = state,
                 unreadTelegram = unreadTelegram,
+                brightnessSource = brightnessSource,
                 onModeChange = onModeChange,
+                onBrightnessSourceChange = onBrightnessSourceChange,
                 onOpenPermissions = onOpenPermissions,
                 onOpenTelegram = {
                     rightPanelMode = if (rightPanelMode == RightPanelMode.TELEGRAM_EXPANDED) {
@@ -246,13 +254,25 @@ fun PalantirScreen(
 private fun Header(
     state: PalantirUiState,
     unreadTelegram: Int,
+    brightnessSource: BrightnessSource,
     onModeChange: (ConnectionMode) -> Unit,
+    onBrightnessSourceChange: (BrightnessSource) -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenTelegram: () -> Unit,
 ) {
+    val statusColor = when (state.link) {
+        LinkState.ONLINE -> Color(0xFF22C55E)
+        LinkState.CONNECTING -> Color(0xFFEAB308)
+        LinkState.DISCONNECTED -> Color(0xFF38BDF8)
+    }
+    val shownTransport = state.preferredMode
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier
@@ -267,11 +287,18 @@ private fun Header(
                 modifier = Modifier
                     .size(10.dp)
                     .clip(CircleShape)
-                    .background(if (state.link == LinkState.ONLINE) PalantirAccent else PalantirMuted),
+                    .background(statusColor),
             )
             Spacer(Modifier.width(8.dp))
-            Column {
-                Text("PALANTIR", color = PalantirText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = "PALANTIR",
+                    color = PalantirText,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
                 Text(
                     text = state.hostname.ifBlank { "DESKTOP-PTTA0BF" },
                     color = PalantirMuted,
@@ -285,25 +312,23 @@ private fun Header(
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
-            ModeChip("USB", state.mode == ConnectionMode.USB) { onModeChange(ConnectionMode.USB) }
-            Spacer(Modifier.width(6.dp))
-            ModeChip("Wi-Fi", state.mode == ConnectionMode.WIFI) { onModeChange(ConnectionMode.WIFI) }
-            Spacer(Modifier.width(8.dp))
-            TelegramBadge(unread = unreadTelegram, onClick = onOpenTelegram)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = state.statusText,
-                color = when (state.link) {
-                    LinkState.ONLINE -> PalantirOk
-                    LinkState.CONNECTING -> PalantirWarn
-                    LinkState.DISCONNECTED -> PalantirMuted
-                },
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                maxLines = 1,
+            SegmentedPillToggle(
+                leftLabel = "USB",
+                rightLabel = "Wi-Fi",
+                leftSelected = shownTransport == ConnectionMode.USB,
+                onLeftClick = { onModeChange(ConnectionMode.USB) },
+                onRightClick = { onModeChange(ConnectionMode.WIFI) },
             )
+            SegmentedPillToggle(
+                leftLabel = "Авто",
+                rightLabel = "Монитор",
+                leftSelected = brightnessSource == BrightnessSource.SENSOR,
+                onLeftClick = { onBrightnessSourceChange(BrightnessSource.SENSOR) },
+                onRightClick = { onBrightnessSourceChange(BrightnessSource.MONITOR) },
+            )
+            TelegramBadge(unread = unreadTelegram, onClick = onOpenTelegram)
         }
     }
 }
@@ -338,37 +363,38 @@ private fun HudClock() {
 
     Row(
         modifier = Modifier
+            .wrapContentWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(PalantirCard)
             .border(1.dp, PalantirBorder, RoundedCornerShape(14.dp))
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = time.format(DateTimeFormatter.ofPattern("HH")),
             color = PalantirText,
-            fontSize = 36.sp,
+            fontSize = 30.sp,
             fontWeight = FontWeight.Light,
             style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TabularNums),
         )
         Text(
             text = ":",
             color = PalantirAccent,
-            fontSize = 34.sp,
+            fontSize = 28.sp,
             fontWeight = FontWeight.Light,
             modifier = Modifier
-                .padding(horizontal = 2.dp)
+                .padding(horizontal = 1.dp)
                 .alpha(colonAlpha),
             style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TabularNums),
         )
         Text(
             text = time.format(DateTimeFormatter.ofPattern("mm")),
             color = PalantirText,
-            fontSize = 36.sp,
+            fontSize = 30.sp,
             fontWeight = FontWeight.Light,
             style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TabularNums),
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Column {
             Text(
                 text = time.format(DateTimeFormatter.ofPattern("ss")),
@@ -390,14 +416,14 @@ private fun HudClock() {
 
 @Composable
 private fun TelegramBadge(unread: Int, onClick: () -> Unit) {
-    Row(
+    Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
+            .size(34.dp)
+            .clip(CircleShape)
             .background(PalantirCard)
-            .border(1.dp, PalantirBorder, RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .border(1.dp, PalantirBorder, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.Rounded.Send,
@@ -406,13 +432,23 @@ private fun TelegramBadge(unread: Int, onClick: () -> Unit) {
             modifier = Modifier.size(16.dp),
         )
         if (unread > 0) {
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = if (unread > 9) "9+" else unread.toString(),
-                color = PalantirText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 2.dp)
+                    .clip(CircleShape)
+                    .background(TelegramBlue)
+                    .padding(horizontal = 3.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (unread > 9) "9+" else unread.toString(),
+                    color = PalantirText,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -548,23 +584,6 @@ private fun TelegramNotificationsDialog(
         dismissButton = {
             TextButton(onClick = onClear) { Text("Очистить") }
         },
-    )
-}
-
-@Composable
-private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(20.dp)
-    Text(
-        text = label,
-        color = if (selected) PalantirBg else PalantirText,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) PalantirAccent else PalantirCard)
-            .border(1.dp, if (selected) PalantirAccent else PalantirBorder, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
     )
 }
 
@@ -933,7 +952,7 @@ private fun WeatherCard(
             .border(1.dp, PalantirBorder, CardShape)
             .combinedClickable(onClick = onToggleExpand, onLongClick = onEditCity)
             .padding(if (compact) 10.dp else 14.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = if (compact) Arrangement.spacedBy(6.dp) else Arrangement.SpaceBetween,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -977,7 +996,7 @@ private fun WeatherCard(
             Text(
                 text = WeatherRepository.formatTemp(weather.temperatureC),
                 color = PalantirText,
-                fontSize = if (compact) 34.sp else 52.sp,
+                fontSize = if (compact) 30.sp else 52.sp,
                 fontWeight = FontWeight.Light,
             )
             Spacer(Modifier.width(10.dp))
@@ -1000,13 +1019,19 @@ private fun WeatherCard(
         }
 
         if (compact) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                WeatherMetric("Ощущ.", WeatherRepository.formatTemp(weather.apparentC), Modifier.weight(1f), compact = true)
-                WeatherMetric("Влажн.", weather.humidity?.let { "$it%" } ?: "—", Modifier.weight(1f), compact = true)
+            Spacer(Modifier.weight(1f))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+            ) {
+                WeatherMetric("Ощущ.", WeatherRepository.formatTemp(weather.apparentC), Modifier.weight(1f).fillMaxHeight(), compact = true)
+                WeatherMetric("Влажн.", weather.humidity?.let { "$it%" } ?: "—", Modifier.weight(1f).fillMaxHeight(), compact = true)
                 WeatherMetric(
                     "Ветер",
                     weather.windKmh?.takeIf { !it.isNaN() }?.let { "${it.roundToInt()} км/ч" } ?: "—",
-                    Modifier.weight(1f),
+                    Modifier.weight(1f).fillMaxHeight(),
                     compact = true,
                 )
             }
@@ -1163,17 +1188,25 @@ private fun WeatherMetric(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(PalantirBg)
-            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 6.dp else 8.dp),
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 5.dp else 8.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
-        Text(label, color = PalantirMuted, fontSize = if (compact) 10.sp else 11.sp, maxLines = 1)
+        Text(
+            label,
+            color = PalantirMuted,
+            fontSize = if (compact) 10.sp else 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Spacer(Modifier.height(2.dp))
         Text(
             value,
             color = PalantirText,
-            fontSize = if (compact) 12.sp else 15.sp,
+            fontSize = if (compact) 13.sp else 15.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            softWrap = false,
         )
     }
 }

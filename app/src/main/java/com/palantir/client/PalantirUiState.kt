@@ -17,6 +17,11 @@ enum class RightPanelMode {
     TELEGRAM_EXPANDED,
 }
 
+enum class BrightnessSource {
+    SENSOR,
+    MONITOR,
+}
+
 data class MediaInfo(
     val title: String = "",
     val artist: String = "",
@@ -41,7 +46,8 @@ data class PcNotification(
 }
 
 data class PalantirUiState(
-    val mode: ConnectionMode = ConnectionMode.USB,
+    val preferredMode: ConnectionMode = ConnectionMode.USB,
+    val activeTransport: ConnectionMode = ConnectionMode.USB,
     val link: LinkState = LinkState.DISCONNECTED,
     val hostname: String = "",
     val deviceId: String = "",
@@ -49,6 +55,8 @@ data class PalantirUiState(
     val ram: Int = 0,
     val netUpKb: Int = 0,
     val netDownKb: Int = 0,
+    val brightness: Int = -1,
+    val pcSleep: Boolean = false,
     val media: MediaInfo = MediaInfo(),
     val notifications: List<PcNotification> = emptyList(),
     val endpoint: String = "",

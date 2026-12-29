@@ -16,17 +16,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class PalantirService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watchJob: Job? = null
-    private var screenIsOnForSession = false
-    private var everOnline = false
-    private val startedAt = System.currentTimeMillis()
+    private var screenHeldForServer = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -35,7 +31,7 @@ class PalantirService : Service() {
         createChannel()
         startAsForeground()
         PalantirRuntime.connection(this)
-        watchJob = scope.launch { watchConnection() }
+        watchJob = scope.launch { watchServerData() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -46,38 +42,25 @@ class PalantirService : Service() {
 
     override fun onDestroy() {
         watchJob?.cancel()
+        ScreenPower.release(this)
         super.onDestroy()
     }
 
-    private suspend fun watchConnection() {
+    private suspend fun watchServerData() {
         val connection = PalantirRuntime.connection(this)
-        connection.state
-            .map { it.link == LinkState.ONLINE }
-            .distinctUntilChanged()
-            .collectLatest { online ->
-                if (online) {
-                    everOnline = true
-                    screenIsOnForSession = true
-                    ScreenPower.wake(this)
-                    watchLockScreenWhileOnline()
-                } else {
-                    val setupGrace = !everOnline &&
-                        System.currentTimeMillis() - startedAt < SETUP_GRACE_MS
-                    if (!setupGrace && !ScreenPower.isActivityVisible()) {
-                        screenIsOnForSession = false
-                        ScreenPower.sleep(this)
-                    }
-                }
+        while (scope.isActive) {
+            val state = connection.state.value
+            val awake = state.link == LinkState.ONLINE &&
+                !state.pcSleep &&
+                connection.hasFreshData()
+            if (awake) {
+                ScreenPower.hold(this)
+                screenHeldForServer = true
+            } else if (screenHeldForServer) {
+                screenHeldForServer = false
+                ScreenPower.release(this)
             }
-    }
-
-    private suspend fun watchLockScreenWhileOnline() {
-        val connection = PalantirRuntime.connection(this)
-        while (connection.state.value.link == LinkState.ONLINE) {
-            delay(1_500)
-            if (connection.state.value.link == LinkState.ONLINE && ScreenPower.needsWake(this)) {
-                ScreenPower.wake(this)
-            }
+            delay(400)
         }
     }
 
@@ -124,7 +107,6 @@ class PalantirService : Service() {
     companion object {
         private const val CHANNEL_ID = "palantir_link"
         private const val NOTIFICATION_ID = 8765
-        private const val SETUP_GRACE_MS = 8_000L
 
         fun start(context: Context) {
             val intent = Intent(context, PalantirService::class.java)
